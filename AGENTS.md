@@ -53,17 +53,3 @@ Verification spans two formal layers and live protocol proofs:
 - **Live isolated proofs (`scripts/verify.sh`):** `timer-audit` + 0-`sleep`/`try_wait` audit, real headless Neovim, real Herdr 0.9.5 + loopback OpenSSH `ControlMaster` `--herdr` remote `mw` & partition refusal, and isolated nested Hyprland 0.57.2 (`share/hypr-nav.lua`) + Kitty 0.50.0 (`share/kitty_nav.py`) + universal `nav-<pid>.sock` custom app.
 
 To deploy a pushed change, start `systemctl start --no-block overlay-updates.service` on Minworker (it bumps the pin, validates both hosts and publishes `~/nix-config`), then ask the user to run `ns` on both hosts. After deploying, confirm `realpath "$(command -v hypr-nav)"` is the new store path, then exercise each affected route through its real keybinding.
-
-<!-- clai:instructions:coding:start -->
-<!-- source-sha256:a659a7de02b20fddaff37dbba7702b2692d5d9c67aba83d813cd9d20c3254525 -->
-## Engineering Principles
-
-- **Modern and idiomatic:** Use current, supported language, framework, and platform conventions. Match surrounding code when it is sound; do not reproduce obsolete patterns merely for consistency.
-- **Lean end state:** Implement the intended final design directly. Remove superseded code, compatibility paths, shims, flags, dependencies, comments, documentation, and configuration unless compatibility or migration is an explicit requirement. Git preserves history; current files describe only the current system.
-- **Simple and explicit:** Use the least code and fewest moving parts that solve the problem. Prefer clear contracts, bounded resources, observable state, and existing project or platform primitives over speculative abstractions.
-- **Efficient by design:** Avoid repeated work and unnecessary process, file, database, or network round trips. Reuse long-lived resources, batch small operations, stream large inputs, and keep concurrency, buffering, and retries bounded.
-- **Evidence-led performance:** Set budgets and measure realistic workloads before optimizing. Fix algorithms, I/O, contention, and lifecycle design before micro-optimizing.
-- **Timing and state:** Use time to model time, not to infer state. When work involves polling, debounce, readiness, timeouts, TTLs, cooldowns, throttling, retries, scheduling, animation timing, or event delivery, load the `timer-inference` skill.
-- **Process identity:** Never identify a process with `pgrep -f` or `pkill -f`, and least of all over ssh: the invoking shell carries your pattern in its own command line and matches too, so a pattern kill takes the session with it and returns 255. `psfind <pattern>` lists matches while excluding its own ancestors; act on a PID you have looked at, and use `psfind -q` when a script needs them.
-- **Context economy:** Prefer quiet output on noisy commands (`-q`, filtered tails) — verbose tool output occupies session context permanently.
-<!-- clai:instructions:coding:end -->
