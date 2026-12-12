@@ -1,105 +1,102 @@
--- hypr-nav Layer 0: compositor-resident synchronous nav/close and monotone Epoch-CAS.
--- Chezmoi owns binds; dofile() returns `{ nav = function(dir) -> fn, close = fn }`.
-
-local RT = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
+-- Ordinary windows stay inside Hyprland. A delegated key captures one focus epoch.
+local RT = assert(os.getenv("XDG_RUNTIME_DIR"))
 local BIN = os.getenv("HYPR_NAV_BIN") or "/run/current-system/sw/bin/hypr-nav"
 local DIRS = { left = true, right = true, up = true, down = true }
 
 _G.__hn_gen = _G.__hn_gen or 0
 if not _G.__hn_hooked then
-  _G.__hn_hooked = true
   hl.on("window.active", function() _G.__hn_gen = _G.__hn_gen + 1 end)
+  _G.__hn_hooked = true
 end
 
-local function addr_of(w)
+local function address(w)
   local hex = tostring(w and w.address or ""):match("^%s*0?[xX]?([0-9a-fA-F]+)%s*$")
-  return hex and ("0x" .. hex:lower()) or ""
+  return hex and ("0x" .. hex:lower())
 end
 
-local function clean(s) return tostring(s or ""):gsub("[\t\r\n]", " ") end
-local function shq(s) return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'" end
-
--- Zero-fork AF_UNIX check in Lua 5.5: live socket -> ENXIO (6), missing -> ENOENT (2).
-local function has_sock(path)
-  local f, _, code = io.open(path, "r")
-  if f then f:close(); return true end
-  return code == 6
+-- On Linux a socket gives ENXIO. Only ENOENT proves absence. Open read/write
+-- so even a stray FIFO cannot block the compositor waiting for a writer.
+local function present(path)
+  local f, _, err = io.open(path, "r+")
+  if f then f:close() end
+  return err ~= 2
 end
 
-local function target_cap(w)
-  local pid = w and tonumber(w.pid) or 0
-  if not pid or pid <= 0 then return nil, nil end
-  local nav = string.format("%s/nav-%d.sock", RT, pid)
-  if has_sock(nav) then return "nav", nav end
-  return has_sock(string.format("%s/kitty-%d", RT, pid)) and "kitty" or nil, nil
-end
-
-local function spawn_delegate(op, dir, w, kind, sock)
-  local p = { shq(BIN), "--from-hypr", op }
-  if dir then p[#p + 1] = dir end
-  p[#p + 1] = addr_of(w)
-  p[#p + 1] = tostring(_G.__hn_gen)
-  p[#p + 1] = kind
-  if kind == "nav" then
-    p[#p + 1] = shq(sock)
-  else
-    p[#p + 1] = tostring(tonumber(w.pid) or 0)
-    p[#p + 1] = shq(clean(w.class))
-    p[#p + 1] = shq(clean(w.xdg_tag))
+local function container(w, closing)
+  if not w or not w.pid or w.pid <= 0 then return end
+  local nav = string.format("%s/nav-%d.sock", RT, w.pid)
+  if present(nav) then return { "nav", nav } end
+  -- A normal Kitty with a missing control socket must never lose its whole window.
+  if present(string.format("%s/kitty-%d", RT, w.pid)) or (closing and w.class == "kitty") then
+    return { "kitty", tostring(w.pid), w.class or "", w.xdg_tag or "" }
   end
-  hl.exec_cmd(table.concat(p, " "))
 end
 
-local function dispatch_nav(dir)
-  if not DIRS[dir] then return end
-  local w = hl.get_active_window()
-  if not w then hl.dispatch(hl.dsp.focus({ direction = dir })); return end
-  local kind, sock = target_cap(w)
-  if kind then spawn_delegate("nav", dir, w, kind, sock); return end
-  local from = addr_of(w)
+local function move(from, dir)
   hl.dispatch(hl.dsp.focus({ direction = dir }))
-  local nxt = hl.get_active_window()
-  if nxt and addr_of(nxt) ~= from then
-    local nk, ns = target_cap(nxt)
-    if nk then spawn_delegate("enter", dir, nxt, nk, ns) end
-  end
-end
-
-local function dispatch_close()
   local w = hl.get_active_window()
-  if not w then return end
-  local kind, sock = target_cap(w)
-  if kind then spawn_delegate("close", nil, w, kind, sock); return end
-  local from = addr_of(w)
-  if from ~= "" then hl.dispatch(hl.dsp.window.close({ window = "address:" .. from })) end
+  if w and address(w) ~= from then return w, container(w) end
 end
 
-function hn_cli(op)
-  if op == "close" then dispatch_close(); return "done" end
-  if DIRS[op] then dispatch_nav(op); return "done" end
-  return "refuse\tusage: hypr-nav <left|right|up|down|close>"
+local function close(addr)
+  hl.dispatch(hl.dsp.window.close({ window = "address:" .. addr }))
 end
 
-function hn_cas_focus(from_addr, from_gen, dir)
-  if not DIRS[dir] then return "refuse\tinvalid direction" end
-  local cur = hl.get_active_window()
-  if _G.__hn_gen ~= tonumber(from_gen) or addr_of(cur) ~= from_addr then return "refuse\tstale" end
-  hl.dispatch(hl.dsp.focus({ direction = dir }))
-  local nxt = hl.get_active_window()
-  if not nxt or addr_of(nxt) == from_addr then return "done" end
-  local kind, sock = target_cap(nxt)
-  if kind == "nav" then return "enter\tnav\t" .. clean(sock) end
-  if kind == "kitty" then
-    return table.concat({ "enter", "kitty", tostring(tonumber(nxt.pid) or 0), clean(nxt.class), clean(nxt.xdg_tag) }, "\t")
-  end
+function hn_current(addr, epoch)
+  if addr and epoch == _G.__hn_gen and address(hl.get_active_window()) == addr then return "done" end
+  return "refuse\tstale"
+end
+
+function hn_cas_focus(addr, epoch, dir)
+  if not DIRS[dir] or hn_current(addr, epoch) ~= "done" then return "refuse\tstale" end
+  local _, cap = move(addr, dir)
+  return cap and ("enter\t" .. table.concat(cap, "\t")) or "done"
+end
+
+function hn_cas_close(addr, epoch)
+  if hn_current(addr, epoch) ~= "done" then return "refuse\tstale" end
+  close(addr)
   return "done"
 end
 
-function hn_cas_close(from_addr, from_gen)
-  local cur = hl.get_active_window()
-  if _G.__hn_gen ~= tonumber(from_gen) or addr_of(cur) ~= from_addr then return "refuse\tstale" end
-  hl.dispatch(hl.dsp.window.close({ window = "address:" .. from_addr }))
-  return "done"
+local function handle(key)
+  local w = hl.get_active_window()
+  local cap = container(w, key == "close")
+  local op = "nav"
+  if key == "close" then
+    if not cap and address(w) then close(address(w)) end
+    op = "close"
+  elseif DIRS[key] and not cap then
+    w, cap = move(address(w), key)
+    op = "enter"
+  end
+  if not cap then return end
+  local args = op == "close" and { op } or { op, key }
+  args[#args + 1] = assert(address(w))
+  args[#args + 1] = tostring(_G.__hn_gen)
+  for _, field in ipairs(cap) do
+    assert(not field:find("[\t\r\n]"), "invalid container identity")
+    args[#args + 1] = field
+  end
+  return args
 end
 
-return { nav = function(dir) return function() dispatch_nav(dir) end end, close = dispatch_close }
+-- The CLI already has a worker. Return its work so it observes the final outcome.
+function hn_cli(key)
+  if key ~= "close" and not DIRS[key] then return "refuse\tbad key" end
+  local args = handle(key)
+  return args and ("route\t" .. table.concat(args, "\t")) or "done"
+end
+
+local function bind(key)
+  assert(key == "close" or DIRS[key])
+  return function()
+    local args = handle(key)
+    if not args then return end
+    local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+    for i, arg in ipairs(args) do args[i] = quote(arg) end
+    hl.exec_cmd(quote(BIN) .. " --from-hypr " .. table.concat(args, " "))
+  end
+end
+
+return { nav = bind, close = bind("close") }
